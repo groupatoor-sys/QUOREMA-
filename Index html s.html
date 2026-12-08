@@ -1,0 +1,414 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>body{font-family:Inter,system-ui,sans-serif;margin:0;color:#18181b}</style></head><body><div style="max-width:760px;margin:40px auto;padding:0 24px"><h1>QUOREMA — Moteur de collecte conforme</h1>
+<h2>En résumé</h2>
+<p>C&#x27;est le cœur du produit : la fonction qui va chercher les articles, les dédoublonne, les regroupe en sujets, calcule le statut de vérification et respecte le régime de licence de chaque source. Elle est écrite pour la base que vous venez de créer (colonnes <code>display_mode</code>, <code>license_name</code>, etc.) et pour l&#x27;URL <code>https://mrgqsrbsxvvkozigkpjo.supabase.co</code>.</p>
+<p>Deux fonctions ici :</p>
+<ol>
+<li><strong><code>collector</code></strong> — lit les 18 flux par priorité, toutes les 10 minutes. C&#x27;est le moteur principal.</li>
+<li><strong><code>couverture</code></strong> — interroge GDELT toutes les 30 minutes pour compter dans combien de pays un sujet confirmé est traité. C&#x27;est le radar mondial.</li>
+</ol>
+<p>La conformité est garantie par le code lui-même : une source en <code>link_only</code> ne peut jamais produire un article avec résumé ou image, le trigger <code>enforce_display_mode</code> l&#x27;efface avant écriture.</p>
+<hr/>
+<h2>1. Fonction <code>collector</code></h2>
+<p>Dans <strong>Edge Functions → Deploy a new function → Via Editor</strong>, nom exact : <code>collector</code>. Supprimez le code par défaut, collez ceci entièrement, puis <strong>Deploy</strong>.</p>
+<pre><code class="language-typescript">import { createClient } from &quot;npm:@supabase/supabase-js@2&quot;;
+import { parse } from &quot;npm:rss-to-json@2.1.1&quot;;
+
+const db = createClient(
+  Deno.env.get(&quot;SUPABASE_URL&quot;)!,
+  Deno.env.get(&quot;SUPABASE_SERVICE_ROLE_KEY&quot;)!
+);
+
+// Agences dont les dépêches ne basculent pas un sujet en &quot;confirmé&quot; à elles seules
+// mais dont la citation renforce le statut
+const AGENCY = /(agence france.presse|\bafp\b|reuters|associated press|\bap\b|\bepa\b|\bdpa\b|\befe\b|xinhua|anadolu)/i;
+
+// Mots vides ignorés dans le calcul de similarité
+const STOP = new Set((&quot;le la les un une des de du et ou mais donc or ni car à a au aux en dans sur sous pour par avec sans ce cette ces son sa ses leur leurs que qui quoi dont the a an of to in on for and or but with from his her their this that these those is are was were be been as at by it its&quot;).split(&quot; &quot;));
+
+const DEEPL_LANG: Record&lt;string, string&gt; = { en: &quot;EN&quot;, es: &quot;ES&quot;, de: &quot;DE&quot;, it: &quot;IT&quot; };
+
+// --- Utilitaires ---
+
+function fingerprint(title: string): string {
+  return title.toLowerCase().normalize(&quot;NFD&quot;).replace(/[\u0300-\u036f]/g, &quot;&quot;)
+    .replace(/[^a-z0-9 ]/g, &quot;&quot;).replace(/\s+/g, &quot; &quot;).trim();
+}
+
+function keywords(text: string): string[] {
+  const words = text.toLowerCase().normalize(&quot;NFD&quot;).replace(/[\u0300-\u036f]/g, &quot;&quot;)
+    .replace(/[^a-z0-9 ]/g, &quot; &quot;).split(/\s+/)
+    .filter(w =&gt; w.length &gt; 3 &amp;&amp; !STOP.has(w));
+  return [...new Set(words)].slice(0, 20);
+}
+
+// Similarité de Jaccard entre deux listes de mots-clés
+function similarity(a: string[], b: string[]): number {
+  if (!a?.length || !b?.length) return 0;
+  const setB = new Set(b);
+  const inter = a.filter(w =&gt; setB.has(w)).length;
+  return inter / (a.length + b.length - inter);
+}
+
+async function translateIfAllowed(text: string, src: any): Promise&lt;string | null&gt; {
+  if (!src.translation_allowed) return null;
+  const key = Deno.env.get(&quot;DEEPL_API_KEY&quot;);
+  if (!key || src.language === &quot;fr&quot; || !DEEPL_LANG[src.language]) return null;
+  try {
+    const r = await fetch(&quot;https://api-free.deepl.com/v2/translate&quot;, {
+      method: &quot;POST&quot;,
+      headers: { Authorization: `DeepL-Auth-Key ${key}`, &quot;Content-Type&quot;: &quot;application/json&quot; },
+      body: JSON.stringify({ text: [text], target_lang: &quot;FR&quot;, source_lang: DEEPL_LANG[src.language] })
+    });
+    if (!r.ok) return null;
+    return (await r.json()).translations?.[0]?.text ?? null;
+  } catch { return null; }
+}
+
+function resolveImage(item: any, src: any) {
+  if (src.display_mode !== &quot;full_cc&quot; || !src.images_allowed) {
+    return { image_url: null, image_credit: null, image_type: &quot;none&quot; };
+  }
+  const media = item.media ?? item.enclosures?.[0] ?? null;
+  const url = typeof media === &quot;string&quot; ? media : media?.url ?? null;
+  if (typeof url !== &quot;string&quot; || !url.startsWith(&quot;http&quot;)) {
+    return { image_url: null, image_credit: null, image_type: &quot;none&quot; };
+  }
+  return { image_url: url, image_credit: `${src.name} · ${src.license_name}`, image_type: &quot;licensed&quot; };
+}
+
+// --- Traitement principal ---
+
+Deno.serve(async () =&gt; {
+  const startedAt = Date.now();
+  const minute = new Date().getMinutes();
+
+  // Choix des sources selon la priorité et la minute
+  // P1 toutes les 10 min, P2 toutes les 20 min, P3 toutes les 30 min
+  let maxPriority = 1;
+  if (minute % 30 &lt; 10) maxPriority = 3;
+  else if (minute % 20 &lt; 10) maxPriority = 2;
+
+  const { data: sources } = await db.from(&quot;sources&quot;)
+    .select(&quot;*&quot;).eq(&quot;active&quot;, true).lte(&quot;priority&quot;, maxPriority);
+
+  let sourcesOk = 0, sourcesFailed = 0, newArticles = 0;
+  const since = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
+
+  // Fenêtre des sujets récents pour le regroupement
+  const { data: recentArticles } = await db.from(&quot;articles&quot;)
+    .select(&quot;topic_id, keywords, published_at&quot;)
+    .gt(&quot;published_at&quot;, since)
+    .order(&quot;published_at&quot;, { ascending: false })
+    .limit(400);
+
+  const touchedTopics = new Set&lt;string&gt;();
+
+  for (const src of sources ?? []) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() =&gt; ctrl.abort(), 12000);
+      const feed = await parse(src.feed_url, { signal: ctrl.signal } as any);
+      clearTimeout(timer);
+
+      if (!feed?.items?.length) { sourcesFailed++; continue; }
+
+      for (const item of feed.items.slice(0, 25)) {
+        const url = item.link ?? item.id;
+        const originalTitle = (item.title ?? &quot;&quot;).trim();
+        if (!url || !originalTitle) continue;
+
+        const publishedAt = item.published
+          ? new Date(item.published)
+          : (item.created ? new Date(item.created) : new Date());
+        if (isNaN(publishedAt.getTime()) || publishedAt &lt; new Date(since)) continue;
+
+        // Déduplication par URL
+        const { data: exists } = await db.from(&quot;articles&quot;)
+          .select(&quot;id&quot;).eq(&quot;url&quot;, url).maybeSingle();
+        if (exists) continue;
+
+        const summary = (item.description ?? item.content ?? &quot;&quot;)
+          .replace(/&lt;[^&gt;]*&gt;/g, &quot;&quot;).trim().slice(0, 600);
+        const keys = keywords(`${originalTitle} ${summary}`);
+
+        // Recherche du sujet le plus proche (48h, seuil 0,34)
+        let topicId: string | null = null;
+        let bestScore = 0;
+        for (const a of recentArticles ?? []) {
+          if (!a.topic_id) continue;
+          const score = similarity(keys, (a.keywords as string[]) ?? []);
+          if (score &gt; bestScore &amp;&amp; score &gt;= 0.34) {
+            bestScore = score; topicId = a.topic_id;
+          }
+        }
+
+        // Création du sujet si aucun ne correspond
+        const translatedTitle = await translateIfAllowed(originalTitle, src);
+        const displayTitle = translatedTitle ?? originalTitle;
+
+        if (!topicId) {
+          const { data: newTopic } = await db.from(&quot;topics&quot;)
+            .insert({ title: displayTitle, status: &quot;single_source&quot;, group_count: 1 })
+            .select(&quot;id&quot;).single();
+          topicId = newTopic?.id ?? null;
+        }
+        if (!topicId) continue;
+
+        const author = String(item.author ?? item.creator ?? &quot;&quot;).trim() || null;
+        const citesAgency = AGENCY.test(`${author ?? &quot;&quot;} ${originalTitle} ${summary}`);
+        const img = resolveImage(item, src);
+        const linkOnly = src.display_mode === &quot;link_only&quot;;
+
+        // Le trigger enforce_display_mode nettoiera résumé/image si link_only
+        const { error: insErr } = await db.from(&quot;articles&quot;).insert({
+          source_id: src.id,
+          topic_id: topicId,
+          title: displayTitle,
+          original_title: originalTitle,
+          original_language: src.language,
+          translated: !!translatedTitle,
+          summary: linkOnly ? null : summary,
+          author,
+          url,
+          published_at: publishedAt.toISOString(),
+          image_url: img.image_url,
+          image_credit: img.image_credit,
+          image_type: img.image_type,
+          license_name: src.license_name,
+          license_url: src.license_url,
+          fingerprint: fingerprint(originalTitle),
+          keywords: keys,
+          cites_agency: citesAgency
+        });
+
+        if (!insErr) {
+          newArticles++;
+          touchedTopics.add(topicId);
+          recentArticles?.push({ topic_id: topicId, keywords: keys, published_at: publishedAt.toISOString() });
+        }
+      }
+
+      await db.from(&quot;sources&quot;)
+        .update({ last_collected: new Date().toISOString(), last_error: null })
+        .eq(&quot;id&quot;, src.id);
+      sourcesOk++;
+    } catch (e) {
+      sourcesFailed++;
+      await db.from(&quot;sources&quot;)
+        .update({ last_error: String(e).slice(0, 300) })
+        .eq(&quot;id&quot;, src.id);
+    }
+  }
+
+  // Recalcul du statut des sujets touchés
+  for (const topicId of touchedTopics) {
+    const { data: arts } = await db.from(&quot;articles&quot;)
+      .select(&quot;source_id, cites_agency, sources(media_group)&quot;)
+      .eq(&quot;topic_id&quot;, topicId);
+
+    const groups = new Set&lt;string&gt;();
+    let agency = false;
+    for (const a of arts ?? []) {
+      const g = (a as any).sources?.media_group;
+      if (g) groups.add(g);
+      if (a.cites_agency) agency = true;
+    }
+    const groupCount = groups.size;
+
+    let status = &quot;single_source&quot;;
+    if (groupCount &gt;= 3) status = &quot;confirmed&quot;;
+    else if (groupCount === 2 &amp;&amp; agency) status = &quot;confirmed&quot;;
+    else if (groupCount === 2) status = &quot;cross_checked&quot;;
+
+    await db.from(&quot;topics&quot;).update({
+      status, group_count: groupCount, cites_agency: agency,
+      updated_at: new Date().toISOString()
+    }).eq(&quot;id&quot;, topicId);
+  }
+
+  // Réactivation automatique des flux dormants, une fois par heure
+  if (minute &lt; 10) {
+    const { data: dormant } = await db.from(&quot;sources&quot;)
+      .select(&quot;id, feed_url&quot;).eq(&quot;active&quot;, false).limit(5);
+    for (const s of dormant ?? []) {
+      try {
+        const feed = await parse(s.feed_url);
+        if (feed?.items?.length) {
+          await db.from(&quot;sources&quot;).update({ active: true, last_error: null }).eq(&quot;id&quot;, s.id);
+        }
+      } catch { /* on réessaiera */ }
+    }
+  }
+
+  const duration = Date.now() - startedAt;
+  await db.from(&quot;collect_logs&quot;).insert({
+    duration_ms: duration,
+    sources_ok: sourcesOk,
+    sources_failed: sourcesFailed,
+    new_articles: newArticles,
+    topics_updated: touchedTopics.size,
+    detail: { max_priority: maxPriority, minute }
+  });
+
+  return new Response(JSON.stringify({
+    ok: true,
+    sources_ok: sourcesOk,
+    sources_failed: sourcesFailed,
+    new_articles: newArticles,
+    topics_updated: touchedTopics.size,
+    duration_ms: duration
+  }), { headers: { &quot;Content-Type&quot;: &quot;application/json&quot; } });
+});
+</code></pre>
+<h3>Test après déploiement</h3>
+<p>Bouton <strong>Test / Invoke</strong>, body <code>{}</code>, puis <strong>Send</strong>. Attendez 20 à 40 secondes à la première exécution. Réponse attendue :</p>
+<pre><code class="language-json">{&quot;ok&quot;:true,&quot;sources_ok&quot;:16,&quot;sources_failed&quot;:2,&quot;new_articles&quot;:180,&quot;topics_updated&quot;:140,&quot;duration_ms&quot;:28000}
+</code></pre>
+<p><code>sources_failed</code> à 1 ou 2 est normal : certains flux refusent la première requête. Envoyez-moi cette réponse complète.</p>
+<h3>Vérification en base</h3>
+<pre><code class="language-sql">select count(*) from public.articles;
+select status, count(*) from public.topics group by status;
+</code></pre>
+<p>Vous devez voir des articles, et des sujets répartis entre <code>single_source</code>, <code>cross_checked</code> et quelques <code>confirmed</code> une fois que plusieurs médias auront couvert les mêmes faits (comptez 2 à 3 collectes).</p>
+<hr/>
+<h2>2. Fonction <code>couverture</code> (radar mondial GDELT)</h2>
+<p>Nom exact : <code>couverture</code>. Elle ne republie aucun article : elle compte des pays, ce qui est une analyse factuelle, pas une reproduction.</p>
+<pre><code class="language-typescript">import { createClient } from &quot;npm:@supabase/supabase-js@2&quot;;
+
+const db = createClient(
+  Deno.env.get(&quot;SUPABASE_URL&quot;)!,
+  Deno.env.get(&quot;SUPABASE_SERVICE_ROLE_KEY&quot;)!
+);
+
+Deno.serve(async () =&gt; {
+  // Sujets vérifiés des dernières 24h
+  const since = new Date(Date.now() - 24 * 3600 * 1000).toISOString();
+  const { data: topics } = await db.from(&quot;topics&quot;)
+    .select(&quot;id, title&quot;)
+    .in(&quot;status&quot;, [&quot;cross_checked&quot;, &quot;confirmed&quot;])
+    .gt(&quot;updated_at&quot;, since)
+    .order(&quot;updated_at&quot;, { ascending: false })
+    .limit(30);
+
+  let processed = 0;
+
+  for (const topic of topics ?? []) {
+    try {
+      // Requête GDELT DOC 2.0 : compte par pays sur 24h
+      const query = encodeURIComponent(topic.title.split(&quot; &quot;).slice(0, 6).join(&quot; &quot;));
+      const gdeltUrl = `https://api.gdeltproject.org/api/v2/doc/doc?query=${query}&amp;mode=artlist&amp;maxrecords=75&amp;format=json&amp;timespan=24h`;
+
+      const r = await fetch(gdeltUrl);
+      if (!r.ok) continue;
+      const data = await r.json();
+
+      const byCountry = new Map&lt;string, { count: number; sample: string }&gt;();
+      for (const art of data.articles ?? []) {
+        const country = art.sourcecountry || &quot;Inconnu&quot;;
+        const cur = byCountry.get(country) ?? { count: 0, sample: art.url };
+        cur.count++;
+        byCountry.set(country, cur);
+      }
+
+      // Remise à zéro puis réécriture pour ce sujet
+      await db.from(&quot;topic_coverage&quot;).delete().eq(&quot;topic_id&quot;, topic.id);
+      for (const [country, info] of byCountry) {
+        await db.from(&quot;topic_coverage&quot;).insert({
+          topic_id: topic.id,
+          country,
+          article_count: info.count,
+          sample_url: info.sample,
+          updated_at: new Date().toISOString()
+        });
+      }
+
+      // Mise à jour du compteur de pays sur le sujet
+      await db.from(&quot;topics&quot;)
+        .update({ country_count: byCountry.size })
+        .eq(&quot;id&quot;, topic.id);
+
+      processed++;
+      await new Promise(res =&gt; setTimeout(res, 800)); // respect du débit GDELT
+    } catch { /* sujet suivant */ }
+  }
+
+  return new Response(JSON.stringify({ ok: true, topics_processed: processed }), {
+    headers: { &quot;Content-Type&quot;: &quot;application/json&quot; }
+  });
+});
+</code></pre>
+<hr/>
+<h2>3. Les deux crons</h2>
+<p>Dans <strong>SQL Editor</strong>, une requête à la fois. Remplacez la clé anon par votre <code>SERVICE_ROLE_KEY</code> seulement si vous préférez, sinon la clé publishable suffit pour déclencher via <code>net.http_post</code>. Le plus simple : utilisez le planificateur intégré de Supabase.</p>
+<pre><code class="language-sql">-- Collecteur toutes les 10 minutes
+select cron.schedule(
+  &#x27;quorema-collect&#x27;,
+  &#x27;*/10 * * * *&#x27;,
+  $$
+  select net.http_post(
+    url := &#x27;https://mrgqsrbsxvvkozigkpjo.supabase.co/functions/v1/collector&#x27;,
+    headers := jsonb_build_object(
+      &#x27;Content-Type&#x27;, &#x27;application/json&#x27;,
+      &#x27;Authorization&#x27;, &#x27;Bearer &#x27; || current_setting(&#x27;app.service_key&#x27;, true)
+    ),
+    body := &#x27;{}&#x27;::jsonb
+  );
+  $$
+);
+</code></pre>
+<pre><code class="language-sql">-- Radar mondial toutes les 30 minutes
+select cron.schedule(
+  &#x27;quorema-couverture&#x27;,
+  &#x27;*/30 * * * *&#x27;,
+  $$
+  select net.http_post(
+    url := &#x27;https://mrgqsrbsxvvkozigkpjo.supabase.co/functions/v1/couverture&#x27;,
+    headers := jsonb_build_object(
+      &#x27;Content-Type&#x27;, &#x27;application/json&#x27;,
+      &#x27;Authorization&#x27;, &#x27;Bearer &#x27; || current_setting(&#x27;app.service_key&#x27;, true)
+    ),
+    body := &#x27;{}&#x27;::jsonb
+  );
+  $$
+);
+</code></pre>
+<pre><code class="language-sql">-- Ménage nocturne à 4h : rétention 30 jours articles/topics, 14 jours logs
+select cron.schedule(
+  &#x27;quorema-cleanup&#x27;,
+  &#x27;0 4 * * *&#x27;,
+  $$
+  delete from public.articles where published_at &lt; now() - interval &#x27;30 days&#x27;;
+  delete from public.topics where updated_at &lt; now() - interval &#x27;30 days&#x27;
+    and id not in (select distinct topic_id from public.articles where topic_id is not null);
+  delete from public.collect_logs where started_at &lt; now() - interval &#x27;14 days&#x27;;
+  delete from public.topic_coverage where updated_at &lt; now() - interval &#x27;2 days&#x27;;
+  $$
+);
+</code></pre>
+<p>Pour que <code>current_setting(&#x27;app.service_key&#x27;)</code> fonctionne, exécutez une fois :</p>
+<pre><code class="language-sql">alter database postgres set app.service_key = &#x27;VOTRE_SERVICE_ROLE_KEY&#x27;;
+</code></pre>
+<p>Vous trouvez la <code>SERVICE_ROLE_KEY</code> dans <strong>Settings → API → service_role</strong>. C&#x27;est une clé secrète : elle ne va que dans cette commande SQL et dans Vault, jamais dans le frontend.</p>
+<p>Si <code>net.http_post</code> ou <code>cron</code> ne sont pas disponibles, activez d&#x27;abord les extensions :</p>
+<pre><code class="language-sql">create extension if not exists pg_cron;
+create extension if not exists pg_net;
+</code></pre>
+<h3>Vérification des crons</h3>
+<pre><code class="language-sql">select jobname, schedule, active from cron.job;
+</code></pre>
+<p>Trois lignes attendues : <code>quorema-collect</code>, <code>quorema-couverture</code>, <code>quorema-cleanup</code>.</p>
+<hr/>
+<h2>4. Realtime</h2>
+<p>Dans <strong>Database → Replication → supabase_realtime</strong>, activez la diffusion sur les deux tables <code>topics</code> et <code>articles</code>. C&#x27;est ce qui fait apparaître les nouveaux sujets dans le fil sans recharger la page. En SQL équivalent :</p>
+<pre><code class="language-sql">alter publication supabase_realtime add table public.topics;
+alter publication supabase_realtime add table public.articles;
+</code></pre>
+<hr/>
+<h2>Prochaines étapes</h2>
+<ol>
+<li><strong>Vous</strong> : déployez <code>collector</code>, testez avec <code>{}</code>, envoyez-moi la réponse JSON. C&#x27;est le test qui débloque tout le reste.</li>
+<li><strong>Vous</strong> : une fois des articles en base, déployez <code>couverture</code> et testez-la aussi.</li>
+<li><strong>Vous</strong> : créez les deux crons et le cleanup, vérifiez les trois lignes de <code>cron.job</code>.</li>
+<li><strong>Vous</strong> : activez Realtime sur <code>topics</code> et <code>articles</code>.</li>
+<li><strong>Moi, dès réception du JSON</strong> : je vérifie la qualité des regroupements et des statuts, j&#x27;ajuste le seuil de similarité si les sujets sont trop fragmentés ou trop fusionnés, puis je livre l&#x27;<code>index.html</code> final câblé sur <code>https://mrgqsrbsxvvkozigkpjo.supabase.co</code> avec les cartes, les briefs IA et le fil temps réel.</li>
+</ol></div></body></html>
