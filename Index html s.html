@@ -992,7 +992,138 @@ select cron.schedule(
   });
 })();
 </script>
-    body := &#x27;{}&#x27;::jsonb
+   <script>
+/* QUOREMA — Correctif AI Press Brief */
+(function () {
+  window.AI_MAX_SOURCES = 6;        // nb de sources envoyées à l'IA
+  window.AI_KEY = "";               // collez ici une clé enter.pollinations.ai pour lever la limite (optionnel)
+  var AI_MODEL = "openai";
+
+  // 1) Appel IA en POST (corrige l'URL trop longue des requêtes GET)
+  window.callAI = async function (prompt) {
+    if (prompt.length > 12000) prompt = prompt.slice(0, 12000);
+
+    var ctrl = new AbortController();
+    var to = setTimeout(function () { ctrl.abort(); }, AI_TIMEOUT);
+
+    var headers = { "Content-Type": "application/json" };
+    if (window.AI_KEY) headers["Authorization"] = "Bearer " + window.AI_KEY;
+
+    try {
+      var r = await fetch("https://text.pollinations.ai/", {
+        method: "POST",
+        headers: headers,
+        cache: "no-store",
+        signal: ctrl.signal,
+        body: JSON.stringify({
+          model: AI_MODEL,
+          private: true,
+          referrer: "quorema",
+          messages: [{ role: "user", content: prompt }]
+        })
+      });
+      clearTimeout(to);
+
+      if (r.status === 402 || r.status === 429) {
+        var wait = parseInt(r.headers.get("Retry-After") || "45", 10);
+        var err = new Error("rate");
+        err.wait = isNaN(wait) ? 45 : wait;
+        throw err;
+      }
+      if (!r.ok) throw new Error("http" + r.status);
+
+      return cleanAI(await r.text());
+    } catch (e) {
+      clearTimeout(to);
+      throw e;
+    }
+  };
+
+  // 2) Contrôle qualité assoupli : on n'exige plus les [S1], juste une vraie réponse
+  window.good = function (x) {
+    if (!x) return false;
+    var plain = x.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    if (plain.length < 160) return false;
+    return !/je ne peux pas|as an ai|i cannot|error/i.test(plain.slice(0, 80));
+  };
+
+  // 3) Génération du briefing avec message clair en cas de limite atteinte
+  window.runPressBrief = async function (mode, force) {
+    if (!CURRENT || AI_BUSY) return;
+    AI_MODE = mode;
+    legend(CURRENT);
+
+    var key = CURRENT.id + "|" + mode + "|" + AI_PROFILE + "|" + AI_DEPTH;
+    if (!force && AI_CACHE[key]) { aiHTML(AI_CACHE[key], false); return; }
+
+    AI_BUSY = true;
+    setAIState("Génération…", true);
+    document.getElementById("ai-result").innerHTML =
+      '<div class="ai-loading"><div class="box"><div class="spin"></div>' +
+      '<b>Analyse en cours</b><p>Lecture des sources, extraction des faits ' +
+      'et construction d’une réponse non générique.</p></div></div>';
+
+    try {
+      var out = await callAI(pressPrompt(CURRENT, mode));
+      if (!good(out)) throw new Error("generic");
+      AI_CACHE[key] = out;
+      aiHTML(out, false);
+      setAIState("Prêt", false);
+    } catch (e) {
+      var fb = fallbackBrief(CURRENT, mode);
+      aiHTML(fb, true);
+      if (e && e.message === "rate") {
+        setAIState("Limite atteinte", false);
+        var warn = document.querySelector("#ai-result .ai-warn");
+        if (warn) warn.textContent =
+          "Service IA gratuit occupé : 1 requête possible toutes les ~" +
+          (e.wait || 45) + " s. Analyse locale affichée en attendant. " +
+          "Cliquez sur Régénérer dans un instant.";
+      } else {
+        setAIState("Analyse locale", false);
+      }
+    }
+    AI_BUSY = false;
+  };
+
+  // 4) Même robustesse pour les questions AI Explain
+  window.askAI = async function () {
+    if (!CURRENT || AI_BUSY) return;
+    var q = val("ask-text").trim();
+    if (!q) { toast("Écrivez une question ou choisissez un bouton rapide."); return; }
+
+    setv("ask-text", "");
+    addMsg("user", q);
+    AI_BUSY = true;
+    addMsg("bot", '<span class="spin"></span> Analyse de la question…', true);
+
+    var prompt =
+      "Réponds en français à cette question sur l'actualité, sans généralité. " +
+      "Profil: " + AI_PROFILE + ". Niveau: " + AI_DEPTH + ". Question: " + q +
+      "\nSujet: " + CURRENT.title + "\nSources:\n" + context(CURRENT) +
+      "\nRègles: appuie-toi uniquement sur le contexte, distingue faits, " +
+      "hypothèses et incertitudes. HTML simple uniquement (<p>, <ul>, <li>).";
+
+    try {
+      var out = await callAI(prompt);
+      if (!good(out)) throw new Error("generic");
+      replaceLastBot(out);
+    } catch (e) {
+      if (e && e.message === "rate") {
+        replaceLastBot(
+          '<p>Le service IA gratuit est momentanément saturé ' +
+          '(1 question toutes les ~' + (e.wait || 45) + ' s). ' +
+          'Voici une réponse établie localement à partir des sources :</p>' +
+          fallbackAnswer(CURRENT, q)
+        );
+      } else {
+        replaceLastBot(fallbackAnswer(CURRENT, q));
+      }
+    }
+    AI_BUSY = false;
+  };
+})();
+</script> body := &#x27;{}&#x27;::jsonb
   );
   $$
 );
