@@ -1123,7 +1123,7 @@ select cron.schedule(
     AI_BUSY = false;
   };
 })();
-</script><!-- ================= QUOREMA ACCOUNT ================= -->
+<!-- ================= QUOREMA ACCOUNT ================= -->
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js"></script>
 <style>
 #q-auth{position:fixed;inset:0;z-index:900;display:flex;align-items:center;justify-content:center;padding:20px;background:rgba(18,22,19,.72);backdrop-filter:blur(10px);opacity:0;visibility:hidden;pointer-events:none;transition:opacity .25s,visibility 0s linear .3s;overflow:auto}
@@ -1141,20 +1141,20 @@ select cron.schedule(
 .qa-tabs{display:flex;gap:4px;margin-bottom:18px;padding:4px;border-radius:11px;background:#e8eee8}
 .qa-tabs button{flex:1;min-height:38px;border-radius:8px;font-size:9px;font-weight:900;letter-spacing:.08em;text-transform:uppercase;color:var(--gray,#516254)}
 .qa-tabs button.on{background:var(--ink,#121613);color:var(--bone,#fafffa)}
-.qa-google{width:100%;min-height:50px;display:flex;align-items:center;justify-content:center;gap:11px;border:1px solid var(--line,rgba(18,22,19,.14));border-radius:12px;background:#fff;font-size:13px;font-weight:800;transition:.2s}
-.qa-google:hover{border-color:var(--ink,#121613);transform:translateY(-2px);box-shadow:0 14px 34px rgba(18,22,19,.1)}
-.qa-google svg{width:19px;height:19px;flex-shrink:0}
+.qa-magic{width:100%;min-height:50px;display:flex;align-items:center;justify-content:center;gap:11px;border:1px solid var(--line,rgba(18,22,19,.14));border-radius:12px;background:#fff;font-size:13px;font-weight:800;transition:.2s;margin-top:4px}
+.qa-magic:hover{border-color:var(--ink,#121613);transform:translateY(-2px);box-shadow:0 14px 34px rgba(18,22,19,.1)}
+.qa-magic:disabled{opacity:.55;pointer-events:none}
 .qa-or{display:flex;align-items:center;gap:12px;margin:18px 0;color:var(--gray,#516254);font-size:9px;font-weight:900;letter-spacing:.11em;text-transform:uppercase}
 .qa-or:before,.qa-or:after{content:"";flex:1;height:1px;background:var(--line,rgba(18,22,19,.14))}
 .qa-field{margin-bottom:11px}
 .qa-field label{display:block;margin-bottom:6px;font-size:8px;font-weight:900;letter-spacing:.11em;text-transform:uppercase;color:var(--gray,#516254)}
-.qa-field input{width:100%;min-height:48px;padding:0 14px;border:1px solid var(--line,rgba(18,22,19,.14));border-radius:11px;background:#fff;font-size:13px}
-.qa-field input:focus{border-color:var(--green,#2bee4b)}
+.qa-field input{width:100%;min-height:48px;padding:0 14px;border:1px solid var(--line,rgba(18,22,19,.14));border-radius:11px;background:#fff;font-size:13px;box-sizing:border-box;transition:border-color .2s}
+.qa-field input:focus{outline:none;border-color:var(--green,#2bee4b)}
 .qa-sub{display:flex;justify-content:space-between;align-items:center;gap:10px;margin:4px 0 16px;font-size:10px;color:var(--gray,#516254)}
 .qa-sub button{font-size:10px;font-weight:800;color:var(--ink,#121613);text-decoration:underline}
 .qa-submit{width:100%;min-height:50px;border-radius:12px;background:var(--green,#2bee4b);color:var(--ink,#121613);font-size:11px;font-weight:900;letter-spacing:.09em;text-transform:uppercase;box-shadow:rgba(16,94,29,.45) 1px 8px 20px 0;transition:.2s}
 .qa-submit:hover{transform:translateY(-2px)}
-.qa-submit[disabled]{opacity:.55;pointer-events:none}
+.qa-submit:disabled{opacity:.55;pointer-events:none}
 .qa-msg{margin-top:14px;padding:11px 13px;border-radius:10px;font-size:11px;line-height:1.55;display:none}
 .qa-msg.show{display:block}
 .qa-msg.err{background:#fdecec;color:#8c2727;border-left:3px solid #d84e4e}
@@ -1173,6 +1173,283 @@ select cron.schedule(
 .q-user i img{width:100%;height:100%;object-fit:cover}
 @media(max-width:600px){.qa-card{border-radius:20px}.qa-head,.qa-body{padding-left:18px;padding-right:18px}.q-user span{display:none}.q-user{padding:0 10px}}
 </style>
+<script>
+(function(){
+"use strict";
+var SUPABASE_URL="https://mrgqsrbsxvvkozigkpjo.supabase.co";
+var SUPABASE_KEY="sb_publishable__oVRxMfVP3nHKRRG_Bovtw_NdnGOrWP";
+if(!window.supabase||!window.supabase.createClient){console.warn("QUOREMA : bibliothèque Supabase non chargée.");return}
+var sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_KEY,{auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true,flowType:"pkce",storageKey:"quorema_auth"}});
+window.QSB=sb;
+var USER=null,MODE="signin",BUSY=false;
+
+function E(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function say(m,k){if(typeof window.toast==="function")window.toast(m,k)}
+function msg(text,kind){var e=document.getElementById("qa-msg");if(!e)return;e.className="qa-msg show "+(kind||"err");e.textContent=text}
+function clearMsg(){var e=document.getElementById("qa-msg");if(e){e.className="qa-msg";e.textContent=""}}
+
+function human(err){
+  var m=String(err&&err.message||err||"").toLowerCase();
+  if(m.indexOf("invalid login")>=0)return"Email ou mot de passe incorrect.";
+  if(m.indexOf("email not confirmed")>=0)return"Adresse non confirmée. Ouvrez le lien reçu par email.";
+  if(m.indexOf("already registered")>=0||m.indexOf("already been registered")>=0)return"Un compte existe déjà avec cet email. Utilisez Connexion.";
+  if(m.indexOf("password should be")>=0||m.indexOf("at least 6")>=0)return"Le mot de passe doit contenir au moins 6 caractères.";
+  if(m.indexOf("unable to validate email")>=0||m.indexOf("invalid email")>=0)return"Cette adresse email n'est pas valide.";
+  if(m.indexOf("rate limit")>=0||m.indexOf("too many")>=0||m.indexOf("email rate limit")>=0)return"Trop de tentatives. Patientez quelques minutes avant de réessayer.";
+  if(m.indexOf("otp")>=0||m.indexOf("token")>=0||m.indexOf("magic")>=0)return"Le lien a expiré ou déjà été utilisé. Demandez-en un nouveau.";
+  if(m.indexOf("failed to fetch")>=0||m.indexOf("network")>=0)return"Connexion impossible. Vérifiez votre réseau puis réessayez.";
+  return err&&err.message?err.message:"Une erreur est survenue. Réessayez.";
+}
+function initials(u){var n=(u.user_metadata&&(u.user_metadata.full_name||u.user_metadata.name))||u.email||"Q";return n.trim().charAt(0).toUpperCase()}
+function avatar(u){return(u.user_metadata&&(u.user_metadata.avatar_url||u.user_metadata.picture))||""}
+function displayName(u){return(u.user_metadata&&(u.user_metadata.full_name||u.user_metadata.name))||u.email||"Compte QUOREMA"}
+
+/* ---------- Modal ---------- */
+var modal=document.createElement("div");
+modal.id="q-auth";
+modal.setAttribute("aria-hidden","true");
+modal.innerHTML='<div class="qa-card" role="dialog" aria-modal="true" aria-label="Espace compte QUOREMA">'
++'<div class="qa-head"><button class="qa-close" type="button" aria-label="Fermer"></button>'
++'<div class="k"><span style="width:7px;height:7px;border-radius:50%;background:currentColor;display:inline-block"></span> Espace QUOREMA</div>'
++'<h3 id="qa-title">Créer un compte</h3><p id="qa-lead">Enregistrez vos sujets, retrouvez vos briefings et préparez votre licence PRO.</p></div>'
++'<div class="qa-body" id="qa-body"></div></div>';
+document.body.appendChild(modal);
+modal.addEventListener("click",function(e){if(e.target===modal)closeAuth()});
+modal.querySelector(".qa-close").addEventListener("click",closeAuth);
+document.addEventListener("keydown",function(e){if(e.key==="Escape"&&modal.classList.contains("open"))closeAuth()});
+
+var MAIL_SVG='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true" style="width:19px;height:19px;flex-shrink:0"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m2 7 10 7 10-7"/></svg>';
+
+/* ---------- Rendu ---------- */
+function render(){
+  var body=document.getElementById("qa-body");
+  var title=document.getElementById("qa-title");
+  var lead=document.getElementById("qa-lead");
+
+  if(USER){
+    title.textContent="Votre compte";
+    lead.textContent="Vous êtes connecté. Vos favoris et préférences suivent cet accès.";
+    var av=avatar(USER);
+    body.innerHTML='<div class="qa-me">'
+      +'<div class="row"><div class="qa-av">'+(av?'<img src="'+E(av)+'" alt="" referrerpolicy="no-referrer">':E(initials(USER)))+'</div>'
+      +'<div><b>'+E(displayName(USER))+'</b><span>'+E(USER.email||"Compte connecté")+'</span></div>'
+      +'<span class="qa-plan">Lecteur</span></div>'
+      +'<div class="row"><div><b>Licence QUOREMA PRO</b><span>1,99 $ à vie — disponible après validation juridique.</span></div></div>'
+      +'<button class="qa-submit" type="button" id="qa-pro">Découvrir QUOREMA PRO</button>'
+      +'<button class="qa-submit" type="button" id="qa-out" style="background:#edf2ed;color:#232924;box-shadow:none;margin-top:4px">Se déconnecter</button>'
+      +'<div class="qa-msg" id="qa-msg"></div>'
+      +'<p class="qa-legal">Compte hébergé sur Supabase (Europe). Seuls votre adresse email et votre nom sont enregistrés.</p>'
+      +'</div>';
+    document.getElementById("qa-out").onclick=signOut;
+    document.getElementById("qa-pro").onclick=function(){closeAuth();if(typeof window.goPro==="function")window.goPro()};
+    return;
+  }
+
+  var signup=MODE==="signup",reset=MODE==="reset";
+  title.textContent=reset?"Mot de passe oublié":signup?"Créer un compte":"Se connecter";
+  lead.textContent=reset
+    ?"Indiquez votre adresse — vous recevrez un lien pour choisir un nouveau mot de passe."
+    :signup
+      ?"Un compte gratuit suffit pour enregistrer vos sujets et vos briefings."
+      :"Retrouvez vos favoris, vos profils d'analyse et votre licence.";
+
+  var html='<div class="qa-tabs">'
+    +'<button type="button" id="qa-t-in" class="'+(signup||reset?"":"on")+'">Connexion</button>'
+    +'<button type="button" id="qa-t-up" class="'+(signup?"on":"")+'">Créer un compte</button>'
+    +'</div>';
+
+  html+='<form id="qa-form" novalidate>';
+  if(signup){
+    html+='<div class="qa-field"><label for="qa-name">Nom affiché</label><input id="qa-name" type="text" autocomplete="name" placeholder="Votre nom"></div>';
+  }
+  html+='<div class="qa-field"><label for="qa-email">Adresse email</label><input id="qa-email" type="email" autocomplete="email" required placeholder="vous@exemple.com"></div>';
+
+  if(!reset){
+    html+='<button class="qa-magic" type="button" id="qa-magic">'+MAIL_SVG
+      +'<span>'+(signup?"Créer mon compte — recevoir un lien":"Connexion sans mot de passe — recevoir un lien")+'</span></button>'
+      +'<div class="qa-or">ou avec un mot de passe</div>'
+      +'<div class="qa-field"><label for="qa-pass">Mot de passe</label><input id="qa-pass" type="password" autocomplete="'+(signup?"new-password":"current-password")+'" placeholder="8 caractères minimum"></div>';
+    if(!signup){
+      html+='<div class="qa-sub"><span>Accès sur tous vos appareils.</span><button type="button" id="qa-forgot">Mot de passe oublié ?</button></div>';
+    }
+  }
+
+  html+='<button class="qa-submit" type="submit" id="qa-go">'
+    +(reset?"Envoyer le lien":signup?"Créer avec un mot de passe":"Se connecter avec un mot de passe")
+    +'</button></form>'
+    +'<div class="qa-msg" id="qa-msg"></div>';
+
+  if(reset){
+    html+='<div class="qa-sub" style="margin-top:14px"><span></span><button type="button" id="qa-back">Revenir à la connexion</button></div>';
+  }
+  html+='<p class="qa-legal">En créant un compte, vous acceptez que votre adresse email soit conservée pour gérer votre accès. QUOREMA n\'envoie aucun message commercial sans votre accord.</p>';
+
+  body.innerHTML=html;
+  document.getElementById("qa-t-in").onclick=function(){MODE="signin";render()};
+  document.getElementById("qa-t-up").onclick=function(){MODE="signup";render()};
+  var ml=document.getElementById("qa-magic");if(ml)ml.onclick=magicLink;
+  var fg=document.getElementById("qa-forgot");if(fg)fg.onclick=function(){MODE="reset";render()};
+  var bk=document.getElementById("qa-back");if(bk)bk.onclick=function(){MODE="signin";render()};
+  document.getElementById("qa-form").onsubmit=submit;
+  setTimeout(function(){var el=document.getElementById(signup?"qa-name":"qa-email");if(el)el.focus({preventScroll:true})},120);
+}
+
+function openAuth(mode){
+  MODE=mode||(USER?"account":"signin");
+  render();
+  modal.classList.add("open");
+  modal.setAttribute("aria-hidden","false");
+  document.body.style.overflow="hidden";
+}
+function closeAuth(){
+  modal.classList.remove("open");
+  modal.setAttribute("aria-hidden","true");
+  setTimeout(function(){
+    var m=document.getElementById("modal"),mp=document.getElementById("menuPanel");
+    var open=(m&&m.classList.contains("open"))||(mp&&mp.classList.contains("open"));
+    if(!open)document.body.style.overflow="";
+  },320);
+}
+window.openAuth=openAuth;
+window.closeAuth=closeAuth;
+
+/* ---------- Actions ---------- */
+function busy(on,label){
+  BUSY=on;
+  var b=document.getElementById("qa-go");
+  if(b){b.disabled=on;if(label)b.textContent=label}
+}
+
+async function magicLink(){
+  if(BUSY)return;
+  clearMsg();
+  var emailEl=document.getElementById("qa-email");
+  var email=(emailEl||{}).value||"";
+  email=email.trim();
+  if(!email||email.indexOf("@")<0){
+    if(emailEl){
+      emailEl.focus();
+      emailEl.style.borderColor="var(--red,#d84e4e)";
+      setTimeout(function(){emailEl.style.borderColor=""},2500);
+    }
+    msg("Entrez d'abord votre adresse email dans le champ ci-dessus.","err");
+    return;
+  }
+  var btn=document.getElementById("qa-magic");
+  if(btn){btn.disabled=true;btn.querySelector("span").textContent="Envoi en cours…"}
+  try{
+    var r=await sb.auth.signInWithOtp({
+      email:email,
+      options:{emailRedirectTo:location.origin+location.pathname,shouldCreateUser:true}
+    });
+    if(r.error)throw r.error;
+    msg("✓ Lien envoyé à "+email+". Ouvrez votre boîte mail et cliquez sur le lien — vous serez connecté automatiquement.","ok");
+    if(btn){btn.disabled=false;btn.querySelector("span").textContent="Renvoyer le lien"}
+  }catch(e){
+    msg(human(e),"err");
+    if(btn){
+      btn.disabled=false;
+      btn.querySelector("span").textContent=MODE==="signup"?"Créer mon compte — recevoir un lien":"Connexion sans mot de passe — recevoir un lien";
+    }
+  }
+}
+
+async function submit(ev){
+  ev.preventDefault();
+  if(BUSY)return;
+  clearMsg();
+  var email=((document.getElementById("qa-email")||{}).value||"").trim();
+  var passEl=document.getElementById("qa-pass");
+  var pass=passEl?passEl.value:"";
+  if(!email||email.indexOf("@")<0){msg("Entrez une adresse email valide.","err");return}
+  try{
+    if(MODE==="reset"){
+      busy(true,"Envoi…");
+      var r0=await sb.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});
+      if(r0.error)throw r0.error;
+      msg("✓ Lien envoyé. Ouvrez votre boîte mail puis suivez les instructions.","ok");
+      busy(false,"Envoyer le lien");
+      return;
+    }
+    if(!pass||pass.length<6){msg("Le mot de passe doit contenir au moins 6 caractères.","err");return}
+    if(MODE==="signup"){
+      busy(true,"Création…");
+      var name=((document.getElementById("qa-name")||{}).value||"").trim();
+      var r1=await sb.auth.signUp({
+        email:email,password:pass,
+        options:{data:{full_name:name||email.split("@")[0]},emailRedirectTo:location.origin+location.pathname}
+      });
+      if(r1.error)throw r1.error;
+      if(r1.data&&r1.data.session){say("Compte créé. Vous êtes connecté.","green");closeAuth();}
+      else{msg("✓ Compte créé. Confirmez votre adresse via le lien reçu par email.","ok")}
+      busy(false,"Créer avec un mot de passe");
+      return;
+    }
+    busy(true,"Connexion…");
+    var r2=await sb.auth.signInWithPassword({email:email,password:pass});
+    if(r2.error)throw r2.error;
+    say("Connexion réussie.","green");
+    closeAuth();
+    busy(false,"Se connecter avec un mot de passe");
+  }catch(e){
+    msg(human(e),"err");
+    busy(false,MODE==="signup"?"Créer avec un mot de passe":MODE==="reset"?"Envoyer le lien":"Se connecter avec un mot de passe");
+  }
+}
+
+async function signOut(){
+  try{await sb.auth.signOut()}catch(e){}
+  say("Vous êtes déconnecté.");
+  closeAuth();
+}
+window.quoremaSignOut=signOut;
+
+/* ---------- Bouton nav ---------- */
+function mountButtons(){
+  [".nav-actions",".app-actions"].forEach(function(sel){
+    var host=document.querySelector(sel);
+    if(!host||host.querySelector(".q-user"))return;
+    var b=document.createElement("button");
+    b.type="button";b.className="q-user";
+    b.onclick=function(){openAuth(USER?"account":"signin")};
+    host.insertBefore(b,host.firstChild);
+  });
+  paint();
+}
+function paint(){
+  document.querySelectorAll(".q-user").forEach(function(b){
+    if(USER){
+      var av=avatar(USER);
+      b.innerHTML='<i>'+(av?'<img src="'+E(av)+'" alt="" referrerpolicy="no-referrer">':E(initials(USER)))+'</i><span>Mon compte</span>';
+      b.setAttribute("aria-label","Mon compte QUOREMA");
+    }else{
+      b.innerHTML='<i>+</i><span>Compte</span>';
+      b.setAttribute("aria-label","Créer un compte ou se connecter");
+    }
+  });
+}
+window.quoremaUser=function(){return USER};
+
+/* ---------- Session ---------- */
+sb.auth.getSession().then(function(r){
+  USER=r&&r.data&&r.data.session?r.data.session.user:null;
+  paint();
+  if(location.hash.indexOf("access_token")>=0||location.search.indexOf("code=")>=0){
+    history.replaceState({},"",location.pathname+location.hash.replace(/[&#]?(access_token|refresh_token|expires_in|expires_at|token_type|provider_token)=[^&]*/g,""));
+  }
+}).catch(function(){});
+sb.auth.onAuthStateChange(function(event,session){
+  USER=session?session.user:null;
+  paint();
+  if(modal.classList.contains("open")&&(event==="SIGNED_IN"||event==="SIGNED_OUT"))render();
+  if(event==="SIGNED_IN")say("Bienvenue, "+displayName(USER)+".","green");
+  if(event==="PASSWORD_RECOVERY"){MODE="signin";openAuth("signin");msg("Vous pouvez définir un nouveau mot de passe depuis l'email reçu.","ok")}
+});
+
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",mountButtons);
+else mountButtons();
+})();
+</script>
 <script>
 (function(){
 "use strict";
